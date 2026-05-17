@@ -1,0 +1,6 @@
+host: "0.0.0.0"
+port_ws: 7000
+port_api: 8080
+max_clients: 500
+screenshot_memory_ttl: 10
+log_level: "info"

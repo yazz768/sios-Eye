@@ -1,0 +1,14 @@
+[Unit]
+Description=sios eye Client Agent
+After=network.target graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sioseye-client --config /etc/sioseye/config.yaml
+Restart=on-failure
+RestartSec=5
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/%u/.Xauthority
+
+[Install]
+WantedBy=graphical-session.target
