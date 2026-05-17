@@ -1,0 +1,255 @@
+name: Release sios eye
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.23'
+  NODE_VERSION: '20'
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Buat draft release supaya semua job bisa upload ke release yang sama
+  # ─────────────────────────────────────────────────────────────────────────────
+  create-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          name: "sios eye ${{ github.ref_name }}"
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # SERVER — pure Go, cross-compile dari Linux untuk semua platform
+  # ─────────────────────────────────────────────────────────────────────────────
+  build-server:
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build server binaries
+        run: |
+          cd server
+          GOOS=linux   GOARCH=amd64 go build -o sioseye-server-linux-amd64 .
+          GOOS=windows GOARCH=amd64 go build -o sioseye-server-windows-amd64.exe .
+          GOOS=darwin  GOARCH=amd64 go build -o sioseye-server-macos-intel .
+          GOOS=darwin  GOARCH=arm64 go build -o sioseye-server-macos-arm64 .
+
+      - name: Package
+        run: |
+          cd server
+          tar czf ../sioseye-server-linux-amd64.tar.gz   sioseye-server-linux-amd64   server-config.yaml
+          zip      ../sioseye-server-windows-amd64.zip    sioseye-server-windows-amd64.exe server-config.yaml
+          tar czf ../sioseye-server-macos-intel.tar.gz   sioseye-server-macos-intel    server-config.yaml
+          tar czf ../sioseye-server-macos-arm64.tar.gz   sioseye-server-macos-arm64    server-config.yaml
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sioseye-server-linux-amd64.tar.gz
+            sioseye-server-windows-amd64.zip
+            sioseye-server-macos-intel.tar.gz
+            sioseye-server-macos-arm64.tar.gz
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # CLIENT LINUX — agent (pure Go) + overlay (CGO/fyne)
+  # ─────────────────────────────────────────────────────────────────────────────
+  build-client-linux:
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install fyne/OpenGL dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc pkg-config \
+            libgl1-mesa-dev libgles2-mesa-dev \
+            libxrandr-dev libxcursor-dev libxinerama-dev \
+            libxi-dev libxxf86vm-dev
+
+      - name: Build agent (pure Go, no CGO)
+        run: |
+          cd client
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sioseye-client .
+
+      - name: Build overlay (CGO, fyne)
+        run: |
+          cd client
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -tags overlay -o sioseye-overlay .
+
+      - name: Package
+        run: |
+          mkdir -p pkg
+          cp client/sioseye-client   pkg/
+          cp client/sioseye-overlay  pkg/
+          cp client/config.yaml      pkg/
+          cp client/install_linux.sh pkg/
+          chmod +x pkg/install_linux.sh
+          tar czf sioseye-client-linux-amd64.tar.gz -C pkg .
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: sioseye-client-linux-amd64.tar.gz
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # CLIENT WINDOWS — agent (pure Go, cross-compile) + overlay (CGO, Windows runner)
+  # ─────────────────────────────────────────────────────────────────────────────
+  build-client-windows:
+    needs: create-release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build agent
+        shell: bash
+        run: |
+          cd client
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o sioseye-client.exe .
+
+      - name: Build overlay (CGO, native Windows)
+        shell: bash
+        run: |
+          cd client
+          go build -tags overlay -o sioseye-overlay.exe .
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path pkg -Force
+          Copy-Item client\sioseye-client.exe   pkg\
+          Copy-Item client\sioseye-overlay.exe  pkg\
+          Copy-Item client\config.yaml          pkg\
+          Copy-Item client\install_windows.bat  pkg\
+          Compress-Archive -Path pkg\* -DestinationPath sioseye-client-windows-amd64.zip
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: sioseye-client-windows-amd64.zip
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # CLIENT MACOS — agent + overlay, keduanya butuh CGO (CoreGraphics + fyne)
+  # ─────────────────────────────────────────────────────────────────────────────
+  build-client-macos:
+    needs: create-release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build Intel (amd64)
+        run: |
+          cd client
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -o sioseye-client-amd64 .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags overlay -o sioseye-overlay-amd64 .
+
+      - name: Build Apple Silicon (arm64)
+        run: |
+          cd client
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o sioseye-client-arm64 .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags overlay -o sioseye-overlay-arm64 .
+
+      - name: Package Intel
+        run: |
+          mkdir pkg-intel
+          cp client/sioseye-client-amd64   pkg-intel/sioseye-client
+          cp client/sioseye-overlay-amd64  pkg-intel/sioseye-overlay
+          cp client/config.yaml            pkg-intel/
+          cp client/install_macos.sh       pkg-intel/
+          tar czf sioseye-client-macos-intel.tar.gz -C pkg-intel .
+
+      - name: Package Apple Silicon
+        run: |
+          mkdir pkg-arm
+          cp client/sioseye-client-arm64   pkg-arm/sioseye-client
+          cp client/sioseye-overlay-arm64  pkg-arm/sioseye-overlay
+          cp client/config.yaml            pkg-arm/
+          cp client/install_macos.sh       pkg-arm/
+          tar czf sioseye-client-macos-arm64.tar.gz -C pkg-arm .
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sioseye-client-macos-intel.tar.gz
+            sioseye-client-macos-arm64.tar.gz
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # TEACHER APP — Tauri desktop app, build native di masing-masing platform
+  # ─────────────────────────────────────────────────────────────────────────────
+  build-teacher:
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            rust-targets: ''
+            tauri-args: ''
+          - platform: windows-latest
+            rust-targets: ''
+            tauri-args: ''
+          - platform: macos-latest
+            rust-targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
+            tauri-args: '--target universal-apple-darwin'
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux WebKit dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './teacher/src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm install --legacy-peer-deps
+        working-directory: teacher
+
+      - name: Build Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: teacher
+          tagName: ${{ github.ref_name }}
+          releaseName: "sios eye ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.tauri-args }}
